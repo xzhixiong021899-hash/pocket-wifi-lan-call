@@ -4,7 +4,7 @@
 手机连同一局域网，浏览器打开 http://<设备IP>:8765 即可拨号/接听/短信。
 访问口令：环境变量 LAN_CALL_TOKEN（强烈建议设置；未设置时仅警告）。
 监听地址：环境变量 LAN_CALL_HOST，默认 0.0.0.0（局域网）。切勿端口映射到公网。
-调制解调器：LAN_CALL_MODE=mock（默认模拟）| at（真机串口，LAN_CALL_PORT=/dev/ttyUSB2）
+调制解调器：LAN_CALL_MODE=mock（默认模拟）| at（真机串口）| mu300（F50，走 mu300-at 命令）
 """
 import json
 import os

@@ -7,6 +7,10 @@
   AT+CMGL="ALL" 读短信列表
 pyserial 为可选依赖：没装时导入不报错，真机模式启动时才提示。
 """
+import glob
+import os
+import re
+import subprocess
 import threading
 import time
 
@@ -150,7 +154,123 @@ class ATModem:
                 "signal_raw": csq.strip(), "operator_raw": cops.strip()}
 
 
+class Mu300Modem:
+    """中兴 F50 / MU300（mu300-linux OpenWrt）：走 mu300-at / mu300-sms 命令。
+
+    不直接抢 /dev/stty_nr* 串口（mu300-at 服务在管），拨号/接听/挂断发 AT，
+    来电状态轮询 AT+CLCC 并读 /run/mu300-at/urc/*.log 里的 RING/+CLIP，
+    短信走 mu300-sms（list / send --stdin 号码）。
+    runner 可注入，测试时用假命令，不碰真机。
+    """
+
+    name = "mu300"
+    CLCC_STATE = {"0": "in_call", "1": "held", "2": "dialing", "3": "dialing",
+                  "4": "ringing", "5": "ringing", "6": "idle"}
+
+    def __init__(self, runner=None, urc_dir="/run/mu300-at/urc"):
+        self._run = runner or self._subprocess_run
+        self.urc_dir = urc_dir
+        self.state = "idle"
+        self.current_number = None
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _subprocess_run(argv, stdin=None, timeout=15):
+        r = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+        return (r.stdout or "") + (r.stderr or "")
+
+    def at(self, command, timeout=15):
+        with self._lock:
+            out = self._run(["mu300-at", command], timeout=timeout)
+        if "ERROR" in out and "OK" not in out:
+            raise ModemError(f"AT 失败 {command}：{out.strip()}")
+        return out
+
+    def dial(self, number):
+        if not re.fullmatch(r"\+?[0-9*#]{3,20}", number or ""):
+            raise ModemError("号码格式不对")
+        self.at(f"ATD{number};")
+        self.state, self.current_number = "dialing", number
+        return {"ok": True, "state": self.state, "number": number}
+
+    def answer(self):
+        self.at("ATA")
+        self.state = "in_call"
+        return {"ok": True, "state": self.state}
+
+    def hangup(self):
+        prev = self.state
+        self.at("ATH")
+        self.state, self.current_number = "idle", None
+        return {"ok": True, "state": "idle", "was": prev}
+
+    def _urc_incoming(self):
+        """读 URC 日志尾部，找最近的 RING / +CLIP 来电号码。"""
+        number = None
+        for path in sorted(glob.glob(os.path.join(self.urc_dir, "*.log"))):
+            try:
+                with open(path, errors="ignore") as f:
+                    tail = f.read()[-8192:]
+            except OSError:
+                continue
+            for line in tail.splitlines():
+                m = re.search(r'\+CLIP:\s*"([^"]+)"', line)
+                if m:
+                    number = m.group(1)
+                elif line.strip() == "RING" and number is None:
+                    number = ""
+        return number
+
+    def poll_state(self):
+        """轮询 AT+CLCC 更新状态；无通话时结合 URC 判断来电。"""
+        try:
+            out = self.at("AT+CLCC", timeout=5)
+        except ModemError:
+            return self.state
+        m = re.search(r'\+CLCC:\s*\d+,(\d+),(\d+),\d+,\d+,"([^"]*)"', out)
+        if m:
+            self.state = self.CLCC_STATE.get(m.group(2), self.state)
+            if m.group(3):
+                self.current_number = m.group(3)
+        elif self.state in ("dialing", "in_call", "ringing"):
+            self.state, self.current_number = "idle", None
+        if self.state == "idle":
+            inc = self._urc_incoming()
+            if inc is not None:
+                self.state, self.current_number = "ringing", inc or self.current_number
+        return self.state
+
+    def send_sms(self, number, text):
+        with self._lock:
+            out = self._run(["mu300-sms", "send", "--stdin", number], stdin=text, timeout=60)
+        if re.search(r"fail|error", out, re.I):
+            raise ModemError(f"短信发送失败：{out.strip()}")
+        return {"ok": True, "to": number, "text": text, "raw": out.strip()}
+
+    def list_sms(self):
+        with self._lock:
+            out = self._run(["mu300-sms", "list"], timeout=30)
+        msgs = []
+        for line in out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            m = re.match(r"(?:\d+\s+)?(\+?\d{5,15})\s+(.*)", line)
+            if m:
+                msgs.append({"from": m.group(1), "text": m.group(2)})
+            else:
+                msgs.append({"from": "", "text": line})
+        return msgs
+
+    def status(self):
+        self.poll_state()
+        return {"modem": self.name, "state": self.state, "number": self.current_number,
+                "signal": "见 F50 面板", "operator": "F50 SIM"}
+
+
 def make_modem(mode="mock", port="/dev/ttyUSB2"):
     if mode == "at":
         return ATModem(port=port)
+    if mode == "mu300":
+        return Mu300Modem()
     return MockModem()

@@ -88,7 +88,19 @@ python3 -m unittest discover -s tests -v
 
 MIT
 
-## F50 实机说明（2026-12-23 研究）
-中兴 F50 / MU300 的 mu300-linux 项目明确说明：设备无扬声器、无麦克风，语音通话不受支持。
-因此 F50 上本原型可做拨号控制、来电提示、短信与通话记录；双向说话必须把音频桥接到手机（WebRTC/PCM），该部分尚未实现，不要当成已能通话。
-纯流量卡（如广电流量卡）还可能根本不支持语音业务，拨号前先确认套餐含语音。
+## F50 实机说明（2026-12-23 实测更新）
+中兴 F50 / MU300 无扬声器、无麦克风，双向说话的音频桥尚未实现（等 mu300 音频驱动成熟）。
+但 2026-12-23 实机验证：广电卡 IMS 已注册（VoLTE），`mu300-at 'ATD号码;'` 能真拨出、对方手机响铃显示广电号。所以拨号控制、来电提示、短信、通话记录现在就能用。
+
+### F50 启动（mu300 模式）
+前提：F50 跑 mu300-linux OpenWrt，已装 python3（`apk add python3`），代码在 /root/pocket-wifi-lan-call。
+不要直接抢 /dev/stty_nr* 串口，mu300-at 服务在管，本模式走 mu300-at / mu300-sms 命令。
+
+```bash
+cd /root/pocket-wifi-lan-call
+LAN_CALL_TOKEN=自己设口令 LAN_CALL_MODE=mu300 python3 server.py
+```
+
+手机连 F50 WiFi，浏览器打开 `http://192.168.77.1:8765/?token=你的口令`。
+拨号/接听/挂断走 `mu300-at ATD号码; / ATA / ATH`；来电状态轮询 `AT+CLCC` 并读 `/run/mu300-at/urc/*.log` 的 RING/+CLIP，网页每 2 秒刷新状态即来电提示；短信走 `mu300-sms list` 与 `mu300-sms send --stdin 号码`。
+注意：真拨号真发短信产生话费；口令必须设；不要把 8765 映射到公网。
